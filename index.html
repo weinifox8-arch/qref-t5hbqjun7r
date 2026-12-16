@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow,noarchive,nosnippet">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-src blob:; img-src data:; base-uri 'none'; form-action 'none'">
+<title>私享访问</title>
+<style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{min-height:100%;display:grid;place-items:center;padding:24px;color:#173f3c;background:radial-gradient(circle at 50% 15%,#e3eee8 0,rgba(227,238,232,0) 44%),#f6f5ef;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+#gate{width:min(430px,100%);padding:32px 28px 26px;border:1px solid #d8dfd9;border-radius:18px;background:rgba(255,255,255,.94);box-shadow:0 24px 70px rgba(23,63,60,.12)}
+.seal{display:grid;place-items:center;width:48px;height:48px;margin-bottom:22px;border-radius:12px;background:#a25340;color:#fff7e8;font:600 20px/1 "Songti SC","STSong",serif}
+h1{margin:0 0 8px;font:600 24px/1.35 "Songti SC","STSong",serif;letter-spacing:1px}
+.lead{margin:0 0 24px;color:#60736f;font-size:14px;line-height:1.7}
+label{display:block;margin-bottom:8px;color:#5d706c;font-size:13px}
+.field{display:flex;gap:10px}
+input{flex:1;min-width:0;height:44px;border:1px solid #cdd9d2;border-radius:10px;background:#fff;padding:0 13px;color:#173f3c;font:inherit;font-size:16px;outline:none}
+input:focus{border-color:#5c9085;box-shadow:0 0 0 3px rgba(92,144,133,.16)}
+button{height:44px;border:0;border-radius:10px;background:#296961;color:#fff;padding:0 18px;font:inherit;font-size:15px;font-weight:600;white-space:nowrap;cursor:pointer}
+button:hover{background:#1c514b}
+button:disabled{opacity:.55;cursor:wait}
+#status{min-height:22px;margin:11px 0 0;color:#964b39;font-size:13px;line-height:1.6}
+#status.ok{color:#296961}
+.privacy{margin:20px 0 0;padding-top:15px;border-top:1px solid #e4e9e3;color:#778783;font-size:12px;line-height:1.65}
+noscript{display:block;margin-top:12px;color:#964b39;font-size:14px}
+@media(max-width:420px){
+  body{padding:16px}
+  #gate{padding:26px 20px 22px;border-radius:15px}
+  .field{flex-direction:column}
+  button{width:100%}
+}
+</style>
+</head>
+<body>
+<main id="gate">
+  <div class="seal" aria-hidden="true">密</div>
+  <h1>受保护的页面</h1>
+  <p class="lead">此页面已加密，请输入访问密码后查看内容。</p>
+  <form id="unlock-form">
+    <label for="password">访问密码</label>
+    <div class="field">
+      <input id="password" name="password" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-describedby="status" required>
+      <button id="unlock-button" type="submit">解锁</button>
+    </div>
+    <p id="status" role="status" aria-live="polite"></p>
+  </form>
+  <noscript>此页面需要启用 JavaScript 才能解锁。</noscript>
+  <p class="privacy">内容仅在输入正确密码后于本机浏览器中解密，不会发送密码。</p>
+</main>
+<script>
+(() => {
+  "use strict";
+  const SALT = Uint8Array.from(atob("mKgi+s0b2OgtDxZa90dXYA=="), c => c.charCodeAt(0));
+  const IV = Uint8Array.from(atob("AZHJ150zwK7ycyzF"), c => c.charCodeAt(0));
+  const ITERATIONS = 600000;
+  const form = document.getElementById("unlock-form");
+  const input = document.getElementById("password");
+  const button = document.getElementById("unlock-button");
+  const status = document.getElementById("status");
+
+  function setStatus(message, kind = "error") {
+    status.textContent = message;
+    status.className = kind === "ok" ? "ok" : "";
+  }
+
+  async function deriveKey(password) {
+    const material = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(password),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+    return crypto.subtle.deriveKey(
+      {
+        name: "PBKDF2",
+        salt: SALT,
+        iterations: ITERATIONS,
+        hash: "SHA-256"
+      },
+      material,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["decrypt"]
+    );
+  }
+
+  async function decryptPage(password) {
+    const key = await deriveKey(password);
+    const response = await fetch("payload.bin", {
+      cache: "no-store",
+      credentials: "omit",
+      referrerPolicy: "no-referrer"
+    });
+    if (!response.ok) throw new Error("network");
+    const ciphertext = await response.arrayBuffer();
+    let compressed;
+    try {
+      compressed = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: IV, tagLength: 128 },
+        key,
+        ciphertext
+      );
+    } catch (_) {
+      throw new Error("password");
+    }
+    if (typeof DecompressionStream === "undefined") throw new Error("browser");
+    try {
+      const stream = new Blob([compressed])
+        .stream()
+        .pipeThrough(new DecompressionStream("gzip"));
+      return await new Response(stream).arrayBuffer();
+    } catch (_) {
+      throw new Error("corrupt");
+    }
+  }
+
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const password = input.value;
+    if (!password) {
+      setStatus("请输入访问密码。");
+      input.focus();
+      return;
+    }
+    if (!window.crypto || !crypto.subtle) {
+      setStatus("请使用 HTTPS 链接打开此页面。");
+      return;
+    }
+    button.disabled = true;
+    input.disabled = true;
+    setStatus("正在验证密码并解锁…", "ok");
+    try {
+      const html = await decryptPage(password);
+      const text = new TextDecoder("utf-8").decode(html);
+      document.open();
+      document.write(text);
+      document.close();
+    } catch (error) {
+      const code = error && error.message;
+      input.disabled = false;
+      button.disabled = false;
+      if (code === "password") {
+        setStatus("密码不正确，请重试。");
+        input.select();
+      } else if (code === "network") {
+        setStatus("页面数据加载失败，请检查网络后重试。");
+      } else if (code === "browser") {
+        setStatus("当前浏览器版本过旧，请更新 Safari、Chrome 或微信后重试。");
+      } else {
+        setStatus("解锁失败，请刷新页面后重试。");
+      }
+      input.focus();
+    }
+  });
+})();
+</script>
+</body>
+</html>
